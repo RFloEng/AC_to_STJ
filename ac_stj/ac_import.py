@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from . import __version__
-from .common import (AiLine, ac_dir_to_heading, ac_to_stj_xyz, fnum, fvec, ini_sections, project_polyline,
+from .common import (AiLine, ac_dir_to_heading, ac_to_stj_xyz, fnum, fopt, fvec, ini_sections, project_polyline,
                      read_ini)
 from .kn5 import read_kn5, world_forward_xz, world_position
 
@@ -98,8 +98,12 @@ def ac_to_stj(track_dir, layout=None, include_raw=True, meshes=None):
     raw = {}  # verbatim text of the small data files, kept in x_assetto_corsa for a lossless return trip
 
     def keep(p):
-        if p.exists() and p.stat().st_size < 200_000:
-            raw[str(p.relative_to(base)).replace("\\", "/")] = _read_text(p)
+        if not p.exists():
+            return
+        if p.stat().st_size >= 200_000:
+            report.add("dropped", p.name, "data file of 200 KB or more: not kept in x_assetto_corsa")
+            return
+        raw[str(p.relative_to(base)).replace("\\", "/")] = _read_text(p)
 
     # ── reference line ───────────────────────────────────────────────────────
     fl = ai_dir / "fast_lane.ai"
@@ -126,11 +130,11 @@ def ac_to_stj(track_dir, layout=None, include_raw=True, meshes=None):
         cl["width_profile"] = wp
         report.add("mapped", "/reference/centerline/width_profile", "AI side_left/side_right (distance to the track edge)")
     else:
-        cl["width"] = {"left": 6.0, "right": 6.0}
-        report.add("assumed", "/reference/centerline/width", "no AI side data; 6 m half-width")
+        raise ValueError(f"{track_dir.name}/{layout or ''}: ai/fast_lane.ai has no side distances; the track width "
+                         "is not known and is not invented")
     report.add("mapped", "/reference/centerline", f"{n} points of ai/fast_lane.ai; z up, AC (x,y,z) -> STJ (x,-z,y)")
 
-    doc = {"_metadata": {"specification": "STJ", "version": "0.3", "coordinate_system": "OpenDRIVE", "units": "SI",
+    doc = {"_metadata": {"specification": "STJ", "version": "0.4", "coordinate_system": "OpenDRIVE", "units": "SI",
                          "source_format": "Assetto Corsa"},
            "reference": {"centerline": cl, "length": round(length, 3)}}
 
@@ -180,16 +184,19 @@ def ac_to_stj(track_dir, layout=None, include_raw=True, meshes=None):
             sid_ = sid(key, "surface")
             while sid_ in lib:
                 sid_ += "_"
-            fr = fnum(sec.get("FRICTION"), 1.0)
-            cls = classify(key)
-            surf = {"name": key, "class": cls, "mf_scaling": {"LMUX": round(fr, 4), "LMUY": round(fr, 4), "_est": True},
-                    "track_limits": "inside" if fnum(sec.get("IS_VALID_TRACK"), 1) else "outside"}
+            fr, valid = fopt(sec, "FRICTION"), fopt(sec, "IS_VALID_TRACK")
+            surf = {"name": key, "class": classify(key)}
+            if fr is not None:
+                surf["mf_scaling"] = {"LMUX": round(fr, 4), "LMUY": round(fr, 4), "_est": True}
+            else:
+                report.add("unsupported", f"/surfaces/library/{sid_}/mf_scaling", "no FRICTION in surfaces.ini; omitted")
+            if valid is not None:
+                surf["track_limits"] = "inside" if valid else "outside"
+            else:
+                report.add("unsupported", f"/surfaces/library/{sid_}/track_limits",
+                           "no IS_VALID_TRACK in surfaces.ini; omitted, so the STJ default applies")
             if fnum(sec.get("IS_PITLANE")):
                 surf["pit_lane"] = True
-            if fnum(sec.get("DAMPING")) > 0:
-                surf["rolling_resistance"] = round(fnum(sec.get("DAMPING")) * 0.001, 5)
-                report.add("approximated", f"/surfaces/library/{sid_}/rolling_resistance",
-                           "AC DAMPING scaled by 1e-3; AC damping is not a rolling-resistance coefficient")
             sin_h, sin_l = fnum(sec.get("SIN_HEIGHT")), fnum(sec.get("SIN_LENGTH"))
             if sin_h > 0 and sin_l > 0:
                 surf["x_assetto_corsa"] = {"sin_height": sin_h, "sin_length": sin_l}
@@ -197,22 +204,12 @@ def ac_to_stj(track_dir, layout=None, include_raw=True, meshes=None):
             keys[key] = sid_
         report.add("approximated", "/surfaces/library",
                    "AC FRICTION used as LMUX/LMUY (marked _est); class guessed from the surface KEY; "
-                   "WAV, FF_EFFECT, DIRT_ADDITIVE, BLACK_FLAG_TIME, VIBRATION_* only in x_assetto_corsa")
-    surfaces = {"library": lib}
+                   "DAMPING, WAV, FF_EFFECT, DIRT_ADDITIVE, BLACK_FLAG_TIME, VIBRATION_* only in x_assetto_corsa")
     if lib:
-        valid = [k for k, v in lib.items() if v["track_limits"] == "inside" and not v.get("pit_lane")
-                 and v["class"] in ("asphalt", "concrete")]
-        outside = [k for k, v in lib.items() if v["track_limits"] == "outside"]
-        road = valid[0] if valid else next(iter(lib))
-        surfaces["default"] = outside[0] if outside else road
-        if sl is not None:
-            surfaces["bands"] = [{"s_start": 0.0, "s_end": round(length, 3),
-                                  "t_min": -round(float(np.median(sr)), 2), "t_max": round(float(np.median(sl)), 2),
-                                  "surface": road}]
-            report.add("assumed", "/surfaces/bands",
-                       "AC assigns surfaces by mesh name inside the kn5; without geometry export the track "
-                       "width is one band of the first valid road surface")
-    doc["surfaces"] = surfaces
+        report.add("unsupported", "/surfaces/default, /surfaces/bands",
+                   "AC assigns surfaces by mesh name inside the kn5 and states no default or lateral bands; omitted "
+                   "(only the collision meshes of --meshes say where each surface is)")
+    doc["surfaces"] = {"library": lib}
 
     # ── nodes: grid, pits, start line ────────────────────────────────────────
     nodes = read_nodes(track_dir, layout, report)
@@ -271,10 +268,7 @@ def ac_to_stj(track_dir, layout=None, include_raw=True, meshes=None):
     line = {"id": "fast_lane", "purpose": "race", "closed": closed,
             "points": cl["points"], "vehicle_class": "ac_ai_default"}
     if ex is not None:
-        sp = np.clip(fast.extra("speed"), 0.0, 120.0)
-        if float(np.max(fast.extra("speed"))) > 120.0:
-            report.add("approximated", "/race/racing_lines/0/speed", "AI speeds above 120 m/s (placeholder values) clipped")
-        line["speed"] = [round(float(v), 3) for v in sp]
+        line["speed"] = [round(float(v), 3) for v in fast.extra("speed")]
         line["width"] = [round(float(a + b), 3) for a, b in zip(sl, sr)]
         report.add("mapped", "/race/racing_lines/0", "ai/fast_lane.ai points, speed (AI profile), width")
     race["racing_lines"] = [line]
@@ -303,6 +297,9 @@ def ac_to_stj(track_dir, layout=None, include_raw=True, meshes=None):
         cp = read_ini(sec_path)
         secs = []
         for i, sec in enumerate(ini_sections(cp, "SECTION")):
+            if fopt(sec, "IN") is None or fopt(sec, "OUT") is None:
+                report.add("unsupported", f"data/sections.ini SECTION_{i}", "no IN/OUT; not converted")
+                continue
             secs.append({"id": sid(sec.get("TEXT") or f"section_{i}", f"section_{i}") + f"_{i}",
                          "s_start": s_of(sec.get("IN")), "s_end": s_of(sec.get("OUT")),
                          "x_assetto_corsa": {"text": sec.get("TEXT", "")}})
@@ -317,6 +314,9 @@ def ac_to_stj(track_dir, layout=None, include_raw=True, meshes=None):
         cp = read_ini(drs_path)
         zones = []
         for i, z in enumerate(ini_sections(cp, "ZONE")):
+            if any(fopt(z, k) is None for k in ("DETECTION", "START", "END")):
+                report.add("unsupported", f"data/drs_zones.ini ZONE_{i}", "DETECTION/START/END incomplete; not converted")
+                continue
             zones.append({"id": f"drs_{i}", "detection_s": s_of(z.get("DETECTION")), "activation_s": s_of(z.get("START")),
                           "deactivation_s": s_of(z.get("END"))})
         if zones:
@@ -335,11 +335,18 @@ def ac_to_stj(track_dir, layout=None, include_raw=True, meshes=None):
             fw = fvec(c.get("FORWARD"))
             f_stj = ac_to_stj_xyz(*fw)
             look = [pos[k] + 100.0 * f_stj[k] for k in range(3)]
-            mn, mx = fnum(c.get("MIN_FOV"), 40), fnum(c.get("MAX_FOV"), 40)
-            cam = {"id": f"cam_{i}", "kind": "static", "position": [round(v, 4) for v in pos],
-                   "look_at": [round(v, 4) for v in look],
-                   "fov": [round(math.radians(mn), 6), round(math.radians(max(mx, mn)), 6)],
-                   "near": fnum(c.get("NEAR_PLANE"), 1) or 1.0, "far": fnum(c.get("FAR_PLANE"), 35000) or 35000.0}
+            cam = {"id": f"cam_{i}", "kind": "static"}
+            if c.get("POSITION"):
+                cam["position"] = [round(v, 4) for v in pos]
+                if c.get("FORWARD"):
+                    cam["look_at"] = [round(v, 4) for v in look]
+            mn, mx = fopt(c, "MIN_FOV"), fopt(c, "MAX_FOV")
+            if mn is not None and mx is not None:
+                cam["fov"] = [round(math.radians(mn), 6), round(math.radians(max(mx, mn)), 6)]
+            for field, key in (("near", "NEAR_PLANE"), ("far", "FAR_PLANE")):
+                v = fopt(c, key)
+                if v:
+                    cam[field] = v
             inp, outp = fnum(c.get("IN_POINT"), -1), fnum(c.get("OUT_POINT"), -1)
             if inp >= 0 and outp >= 0:
                 cam["active"] = {"s_start": s_of(inp), "s_end": s_of(outp)}
@@ -357,11 +364,13 @@ def ac_to_stj(track_dir, layout=None, include_raw=True, meshes=None):
                                          "direction, fov, clip planes, active range; all other AC keys per camera in x_assetto_corsa")
 
     # ── environment / lighting ───────────────────────────────────────────────
-    doc["environment"] = {"north_heading": round(math.pi / 2, 6)}  # +Y (= -z_AC) is north by assumption (AC has no geo data)
+    doc["environment"] = {}  # AC states no north reference: north_heading is omitted
     keep(data / "lighting.ini")
-    report.add("assumed", "/environment/north_heading", "AC has no north reference; +Y assumed north")
+    report.add("unsupported", "/environment/north_heading", "AC has no north reference; omitted")
     from .lighting import import_lighting
     import_lighting(track_dir, layout, data, doc, report, raw)
+    if not doc["environment"]:
+        del doc["environment"]
 
     for name in ("groove.ini", "audio_sources.ini", "crew.ini", "startinglights.ini", "overlays.ini", "map.ini",
                  "camera_facing.ini", "ai_hints.ini"):

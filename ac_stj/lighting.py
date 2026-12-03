@@ -12,7 +12,7 @@ import math
 import re
 from pathlib import Path
 
-from .common import ac_to_stj_xyz, fnum, fvec, read_ini, stj_to_ac_xyz
+from .common import ac_to_stj_xyz, fnum, fopt, fvec, read_ini, stj_to_ac_xyz
 
 
 # ── sun ──────────────────────────────────────────────────────────────────────
@@ -96,8 +96,11 @@ def import_lighting(track_dir, layout, data_dir, doc, report, raw):
     if lp.exists():
         cp = read_ini(lp)
         if cp.has_section("LIGHTING"):
-            pitch = fnum(cp["LIGHTING"].get("SUN_PITCH_ANGLE"), 35)
-            head = fnum(cp["LIGHTING"].get("SUN_HEADING_ANGLE"), 0)
+            pitch = fopt(cp["LIGHTING"], "SUN_PITCH_ANGLE")
+            head = fopt(cp["LIGHTING"], "SUN_HEADING_ANGLE")
+        if cp.has_section("LIGHTING") and (pitch is None or head is None):
+            report.add("unsupported", "/environment/lighting/sun", "lighting.ini lacks a sun angle; sun omitted")
+        elif cp.has_section("LIGHTING"):
             lighting["sun"] = {"direction": sun_from_angles(pitch, head),
                                "x_assetto_corsa": {"pitch_deg": pitch, "heading_deg": head,
                                                    "convention": "heading clockwise from AC +z (assumed)"}}
@@ -118,16 +121,20 @@ def import_lighting(track_dir, layout, data_dir, doc, report, raw):
             if not m:
                 continue
             s = cp[sec]
+            if not s.get("POSITION"):
+                report.add("unsupported", f"{p.name} [{sec}]", "light without POSITION; only in the raw file")
+                continue
             col = fvec(s.get("COLOR"), 4)
             spot = fnum(s.get("SPOT"), 0)
             pos = ac_to_stj_xyz(*fvec(s.get("POSITION")))
             cond = (s.get("CONDITION") or "").upper()
             L = {"id": f"light_{int(m.group(1))}", "kind": _kind(s.get("DESCRIPTION")),
                  "type": "spot" if spot > 0 else "point", "position": [round(v, 3) for v in pos],
-                 "intensity": round(max(col[3], 0.0) * CD_PER_BRIGHTNESS, 3),
-                 "color_temperature": round(rgb_to_cct(col[0], col[1], col[2]), 0),
                  "schedule": "night" if "NIGHT" in cond else ("always" if not cond else "event"),
                  "x_assetto_corsa": {k: v for k, v in s.items()}}
+            if len((s.get("COLOR") or "").split(",")) >= 4:
+                L["intensity"] = round(max(col[3], 0.0) * CD_PER_BRIGHTNESS, 3)
+                L["color_temperature"] = round(rgb_to_cct(col[0], col[1], col[2]), 0)
             if fnum(s.get("RANGE")) > 0:
                 L["range"] = fnum(s.get("RANGE"))
             if spot > 0:
@@ -135,7 +142,9 @@ def import_lighting(track_dir, layout, data_dir, doc, report, raw):
                 L["direction"] = [round(v, 5) for v in d]
                 outer = math.radians(spot) / 2.0
                 L["outer_cone_angle"] = round(outer, 5)
-                L["inner_cone_angle"] = round(outer * max(0.0, min(1.0, fnum(s.get("SPOT_SHARPNESS"), 0.5))), 5)
+                sharp = fopt(s, "SPOT_SHARPNESS")
+                if sharp is not None:
+                    L["inner_cone_angle"] = round(outer * max(0.0, min(1.0, sharp)), 5)
             lights.append(L)
         if lights:
             lights.sort(key=lambda L: int(L["id"].split("_")[1]))

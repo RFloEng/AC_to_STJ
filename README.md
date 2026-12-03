@@ -45,7 +45,7 @@ AC (x right, y up, z) -> STJ (x, -z, y): a rotation, so track shape is preserved
 |---|---|
 | `ai/fast_lane.ai` | `reference.centerline` (+chainage, `width_profile` from side_left/right), `race.racing_lines[race]` with speed |
 | `ai/pit_lane.ai` | `race.racing_lines[pit]`, `timing.pit_lane` (entry/exit by projection; circuits only) |
-| `data/surfaces.ini` | `surfaces.library` (FRICTION -> LMUX/LMUY marked `_est`, IS_VALID_TRACK, IS_PITLANE), one road band |
+| `data/surfaces.ini` | `surfaces.library` (FRICTION -> LMUX/LMUY marked `_est`, IS_VALID_TRACK, IS_PITLANE); no default surface or bands, which AC does not state |
 | kn5 `AC_START_n`, `AC_PIT_n`, `AC_HOTLAP_START_0` | `race.grid`, `race.pit_boxes`, `race.spawns` |
 | kn5 `AC_TIME_n_L/R` | `timing.start_finish`, `timing.sectors` / `split_points` |
 | `sections.ini`, `drs_zones.ini`, `cameras*.ini` | `race.sections`, `timing.drs_zones`, `cameras.sets` |
@@ -53,7 +53,12 @@ AC (x right, y up, z) -> STJ (x, -z, y): a rotation, so track shape is preserved
 | everything else small (groove, lighting, ai_hints, ...) | verbatim in `x_assetto_corsa.files` |
 
 Every loss/guess is listed in `<name>.conversion.json` (spec 3.12) and in `_metadata.provenance`.
-Output is marked `redistributable: false`.
+Output is marked `redistributable: false`. The document is STJ **0.4**: validate with an up-to-date clone of the standard.
+
+Values AC does not state are omitted, not filled in (no default friction, camera clip planes, sun angles, track width or north).
+Judgement calls the converter makes (assumptions, not data from the game): `FRICTION` as `mf_scaling`, surface class guessed from the KEY name, AI line as
+reference line, circuit/stage decided by the gap between the ends, light colour/brightness conversion and sun heading convention,
+and the Rally Copilot note mapping. There is no per-value provenance ledger yet.
 
 ## STJ -> AC
 Writes `ai/`, `data/` (surfaces, sections, drs, cameras, map.ini, restored raw files), `ui/`, `map.png`,
@@ -93,8 +98,8 @@ Tested with `dr2 australia_rally_01_route_0` (STJ from another converter) built 
 - **Ground layers** (`ground.layers/materials`, `vertex_top3`): AC has no layer blend on arbitrary meshes, so each triangle takes its dominant layer's
   material. Edges are hard (approximation, reported).
 - **Decals** (role `decal`): kept exactly at their STJ position (no lift). They are flagged transparent, put on a later layer and do not cast shadows,
-  which is a draw-order hint only: z-fighting with the terrain is possible. The STJ spec (section 7) lets an engine apply `decal.depth_offset`
-  (default 0.02 m); this tool does not use it.
+  which is a draw-order hint only: z-fighting with the terrain is possible. This follows STJ 0.4, where the mesh stays where the source
+  keeps it and how it is drawn over the surface is the consumer's business. STJ 0.4 also asks that decals receive shadows; not checked in AC.
 - **Surfaces**: STJ surface classes map to the standard AC/CSP `surfaces.ini` KEYs (ROAD, PITLANE, KERB, GRASS, SAND, DIRT, GRAVEL, WATER, SNOW, WALL, ...).
   Grip is left to AC and CSP Surfaces FX (`extension/config/surfaces_fx.ini`), not written from STJ friction values.
 - Not verified in game: that the decal draw-order hint removes flicker, and pit lane / AI for stages (the source has no pit path).

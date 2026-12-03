@@ -134,6 +134,11 @@ def ini_sections(cp, prefix):
     return [cp[s] for _, s in sorted(found)]
 
 
+def fopt(sec, key):
+    """The number stored under `key`, or None when the key is absent or not a number (no stand-in value)."""
+    return fnum(sec.get(key), None)
+
+
 def fnum(v, default=0.0):
     try:
         return float(str(v).strip())

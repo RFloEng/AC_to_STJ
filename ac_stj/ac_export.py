@@ -379,6 +379,19 @@ def stj_to_ac(doc, out_dir, name=None, with_mesh=True, base_dir=None, instance_r
         doc = dict(doc, surfaces={"library": lib, "default": "grass",
                                   "bands": [{"s_start": 0, "s_end": L, "t_min": -6, "t_max": 6, "surface": "asphalt"}]})
         report.add("assumed", "surfaces", "no surfaces in the document: asphalt road over grass")
+    surf = doc.get("surfaces", {})
+    if not surf.get("default") and not surf.get("bands"):
+        road = next((k for k, v in lib.items() if v.get("class") in ("asphalt", "concrete") and not v.get("pit_lane")
+                     and v.get("track_limits") != "outside"), next(iter(lib)))
+        outside = next((k for k, v in lib.items() if v.get("track_limits") == "outside"), road)
+        wp = doc["reference"]["centerline"].get("width_profile")
+        w = doc["reference"]["centerline"].get("width") or {}
+        left = float(np.median([r[1] for r in wp])) if wp else float(w.get("left", 6.0))
+        right = float(np.median([r[2] for r in wp])) if wp else float(w.get("right", 6.0))
+        doc = dict(doc, surfaces=dict(surf, library=lib, default=outside,
+                                      bands=[{"s_start": 0, "s_end": L, "t_min": -right, "t_max": left, "surface": road}]))
+        report.add("assumed", "surfaces", f"no default or bands in the document: generated ribbons (used only without "
+                                          f"meshes) put '{road}' over the median width and '{outside}' outside")
     text, keys = surf_ini(lib, raw_data.get("surfaces.ini"), report)
     (lay_dir / "data" / "surfaces.ini").write_text(text, encoding="utf-8")
 

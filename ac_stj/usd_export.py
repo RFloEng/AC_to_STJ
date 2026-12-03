@@ -14,7 +14,6 @@ import numpy as np
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade, Vt
 
 from .ac_import import _models_for, classify, sid
-from .ac_export import CLASS_DEFAULT
 from .kn5 import Kn5Data, read_kn5
 
 COLLISION_RX = re.compile(r"^\d{1,2}[A-Z_\-]")
@@ -277,7 +276,9 @@ def export_kn5_meshes(track_dir, layout, doc, assets_dir, report, textures=True,
         stem = sid(kn5.stem)
         vis_path = assets_dir / "meshes" / f"{track_dir.name}__{stem}.visual.usdc"
         col_path = assets_dir / "meshes" / f"{track_dir.name}__{stem}.collision.usdc"
-        if not (vis_path.exists() or col_path.exists()):
+        if vis_path.exists() or col_path.exists():
+            report.add("approximated", kn5.name, f"existing USD files in {assets_dir.name}/meshes reused, not re-exported")
+        else:
             data = Kn5Data()
             try:
                 _, root = read_kn5(kn5, keep_geometry=True, data=data)
@@ -302,11 +303,7 @@ def export_kn5_meshes(track_dir, layout, doc, assets_dir, report, textures=True,
                         key = re.sub(r"\d+$", "", re.sub(r"^\d+", "", node.name)).upper()
                         sid_ = sid(key, "surface")
                         if sid_ not in lib:
-                            cls = classify(key)
-                            kd = CLASS_DEFAULT.get(cls, CLASS_DEFAULT["other"])
-                            lib[sid_] = {"name": key, "class": cls,
-                                         "mf_scaling": {"LMUX": kd[1], "LMUY": kd[1], "_est": True},
-                                         "track_limits": "inside" if kd[2] else "outside"}
+                            lib[sid_] = {"name": key, "class": classify(key)}
                             doc.setdefault("surfaces", {}).setdefault("library", lib)
                             keys[key] = sid_
                             builtin.add(key)
@@ -344,18 +341,14 @@ def export_kn5_meshes(track_dir, layout, doc, assets_dir, report, textures=True,
                 m = re.match(r"STJ__surface__(.+)", prim.GetName())
                 if m and m.group(1) not in lib:
                     key = (prim.GetCustomDataByKey("x_assetto_corsa") or {}).get("surface_key", m.group(1).upper())
-                    cls = classify(key)
-                    kd = CLASS_DEFAULT.get(cls, CLASS_DEFAULT["other"])
-                    lib[m.group(1)] = {"name": key, "class": cls,
-                                       "mf_scaling": {"LMUX": kd[1], "LMUY": kd[1], "_est": True},
-                                       "track_limits": "inside" if kd[2] else "outside"}
+                    lib[m.group(1)] = {"name": key, "class": classify(key)}
                     builtin.add(key)
         for path, role in ((vis_path, "visual"), (col_path, "collision")):
             if path.exists():
                 entries.append({"id": f"{stem}_{role}", "uri": f"{uri_base}meshes/{path.name}", "roles": [role]})
     if builtin:
         report.add("assumed", "/surfaces/library", f"AC built-in surfaces {sorted(builtin)} (used by collision meshes, absent "
-                                                   "from surfaces.ini) added with estimated friction")
+                                                   "from surfaces.ini) added with a class from the name only: no friction or track limits")
     if entries:
         doc.setdefault("geometry", {}).setdefault("meshes", []).extend(entries)
         report.add("mapped", "/geometry/meshes",
