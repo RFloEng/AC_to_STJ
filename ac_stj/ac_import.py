@@ -229,7 +229,6 @@ def ac_to_stj(track_dir, layout=None, include_raw=True, meshes=None):
         race["spawns"] = [{"id": "hotlap_start", "pose": {"position": [round(c, 3) for c in hot["position"]],
                                                           "heading": round(hot["heading"], 5)}}]
     timing = {}
-    ab_a, ab_b = nodes.get("AC_AB_START_L"), nodes.get("AC_AB_START_R")
     gates = {}
     for k, v in nodes.items():
         m = re.fullmatch(r"AC_TIME_(\d+)_([LR])", k)
@@ -242,23 +241,33 @@ def ac_to_stj(track_dir, layout=None, include_raw=True, meshes=None):
             gate_s[i] = project(mid)[0]
     if closed:
         s0 = gate_s.get(0)
-        timing["start_finish"] = {"s": 0.0}
-        if s0 is not None and min(s0, length - s0) > 0.5:
-            timing["start_finish"] = {"s": round(s0, 3)}
+        if s0 is not None:
+            timing["start_finish"] = {"s": round(0.0 if min(s0, length - s0) <= 0.5 else s0, 3)}
             report.add("mapped", "/timing/start_finish", "AC_TIME_0_L/R gate midpoint")
         else:
-            report.add("assumed", "/timing/start_finish", "AC lap starts at spline position 0")
+            timing["start_finish"] = {"s": 0.0}
+            report.add("assumed", "/timing/start_finish", "no AC_TIME_0 gate: AC lap starts at spline position 0")
         origin = timing["start_finish"]["s"]
-        splits = sorted(s for i, s in gate_s.items() if i > 0)
+        splits = sorted(((s - origin) % length for i, s in gate_s.items() if i > 0))   # distance after the start line
         if splits:
-            cuts = [origin] + [s for s in splits] + [origin + length]
-            cuts = [c % length if i < len(cuts) - 1 else c for i, c in enumerate(cuts)]
-            timing["sectors"] = [{"id": f"s{i + 1}", "s_start": round(cuts[i] % length, 3),
-                                  "s_end": round(cuts[i + 1] % length, 3)} for i in range(len(cuts) - 1)]
+            cuts = [origin + r for r in splits]
+            edges = [origin] + cuts + [origin]
+            timing["sectors"] = [{"id": f"s{i + 1}", "s_start": round(edges[i] % length, 3),
+                                  "s_end": round(edges[i + 1] % length, 3)} for i in range(len(edges) - 1)]
             report.add("mapped", "/timing/sectors", f"{len(splits)} AC_TIME_n gates -> {len(splits) + 1} sectors")
     else:
-        timing["start"] = {"s": 0.0}
-        timing["finish"] = {"s": round(length, 3)}
+        def ab_gate(kind):
+            l, r = nodes.get(f"AC_AB_{kind}_L"), nodes.get(f"AC_AB_{kind}_R")
+            if not l or not r:
+                return None
+            return project(np.array([(l["position"][0] + r["position"][0]) / 2, (l["position"][1] + r["position"][1]) / 2]))[0]
+        for kind, key in (("START", "start"), ("FINISH", "finish")):
+            s_ab = ab_gate(kind)
+            if s_ab is not None:
+                timing[key] = {"s": round(s_ab, 3)}
+                report.add("mapped", f"/timing/{key}", f"AC_AB_{kind}_L/R gate midpoint")
+            else:
+                report.add("unsupported", f"/timing/{key}", f"no AC_AB_{kind}_L/R gates in the kn5; omitted")
         if gate_s:
             timing["split_points"] = [{"id": f"split_{i}", "s": round(s, 3)} for i, s in sorted(gate_s.items())
                                       if 0 < s < length and i > 0]

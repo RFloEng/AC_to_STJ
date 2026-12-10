@@ -484,13 +484,19 @@ def stj_to_ac(doc, out_dir, name=None, with_mesh=True, base_dir=None, instance_r
     if not grid:
         for i in range(24):
             s = (-(8.0 * (i + 1))) % L if line.closed else 8.0 * (i + 1)
-            x, y, z, h = line.world(s, 2.5 if i % 2 == 0 else -2.5)
+            # stages: slots on the line itself, a staggered slot could fall off a narrow road
+            x, y, z, h = line.world(s, 0.0 if not line.closed else (2.5 if i % 2 == 0 else -2.5))
             grid.append((x, y, z, h))
         report.add("assumed", "race.grid", "no grid in the document: 24 slots staggered behind the start line")
     pits = [resolve_pose(p["pose"], line) for p in race.get("pit_boxes", [])]
-    if len(pits) < len(grid):
+    if len(pits) < len(grid) and not line.closed:
+        # a stage has no paddock to rely on: beside the road may not be drivable ground, so the pit is the start slot
+        n = len(grid) - len(pits)
+        pits += grid[len(pits):]
+        report.add("assumed", "race.pit_boxes", f"{n} pit boxes missing on a stage: placed on the start (grid) positions")
+    elif len(pits) < len(grid):
         extra = []
-        s0 = L * 0.02 if line.closed else 30.0
+        s0 = L * 0.02
         for i in range(len(pits), len(grid)):
             x, y, z, h = line.world((s0 + 8.0 * i) % L, float(line.at(s0)[2][0]) + 10.0)
             extra.append((x, y, z, h))

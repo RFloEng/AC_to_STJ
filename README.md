@@ -63,7 +63,8 @@ and the Rally Copilot note mapping. There is no per-value provenance ledger yet.
 ## STJ -> AC
 Writes `ai/`, `data/` (surfaces, sections, drs, cameras, map.ini, restored raw files), `ui/`, `map.png`,
 `models_<layout>.ini`, and **generated** `<name>.kn5` (AC_START/PIT/TIME nodes + flat-colour road ribbons) and
-`1.kn5` (physics meshes `01<KEY>NNN`). Missing grid/pits are generated and reported.
+`1.kn5` (physics meshes `01<KEY>NNN`). Missing grid/pits are generated and reported; on stages (open line) a missing pit box sits on its start slot, because the ground
+beside the road may not be drivable.
 
 ## Meshes (kn5 <-> USD)
 `to-stj ... --meshes [--no-textures]` converts the layout's kn5 files into `<track>_assets/meshes/*.usdc` and registers them in
@@ -94,6 +95,8 @@ Tested with `dr2 australia_rally_01_route_0` (STJ from another converter) built 
   `--instance-radius M` limits by distance. Left-out placements are counted in the conversion report. LOD in/out from `stj:lodIn/lodOut`.
 - **Two-sided meshes** (`doubleSided`, e.g. foliage) get a reversed copy of the triangles, because AC culls back faces. Opacity with `opacityThreshold`
   becomes `ksPerPixelAT` + `ksAlphaRef`; opacity without it becomes `ksPerPixelAlpha`.
+- **Guide meshes** (USD `purpose = guide`, e.g. ground-cover density patches) are not drawn; each one is listed as dropped.
+- **Contact-shadow cards** (black material whose opacity is a texture) are baked to a black PNG with that alpha and drawn blended; needs Pillow.
 - **Materials per GeomSubset**: a mesh whose materials are bound on subsets is split per subset.
 - **Ground layers** (`ground.layers/materials`, `vertex_top3`): AC has no layer blend on arbitrary meshes, so each triangle takes its dominant layer's
   material. Edges are hard (approximation, reported).

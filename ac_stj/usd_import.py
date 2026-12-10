@@ -1,4 +1,5 @@
 """STJ geometry.meshes (OpenUSD) -> kn5 builders (visual + physics).  Inverse of usd_export."""
+import io
 import re
 from pathlib import Path
 
@@ -26,6 +27,8 @@ def _mesh_arrays(mesh, xf):
         corners = np.array([(st, st + k, st + k + 1) for st, c in zip(starts, counts) for k in range(1, c - 1)],
                            dtype=np.int64).reshape(-1, 3)
     vidx = idx[corners]
+    M3 = m[:3, :3]
+    mirrored = np.linalg.det(M3) < 0          # a mirroring transform reverses the winding of every face
     nattr = mesh.GetNormalsAttr().Get()
     nint = mesh.GetNormalsInterpolation() if nattr is not None else None
     pv = UsdGeom.PrimvarsAPI(mesh).GetPrimvar("st")
@@ -47,6 +50,13 @@ def _mesh_arrays(mesh, xf):
         N = np.array(nattr, dtype=np.float64).reshape(-1, 3) if nattr is not None else None
         U = uvs
         tri = vidx
+    if mirrored:
+        tri = tri[:, ::-1]
+    if N is not None:
+        # authored normals follow the points through the transform with the inverse transpose (exact for scale and shear too)
+        N = N @ np.linalg.inv(M3).T
+        ln = np.linalg.norm(N, axis=1, keepdims=True)
+        N = N / np.where(ln > 0, ln, 1)
     if N is None:
         a, b, c = pts[tri[:, 0]], pts[tri[:, 1]], pts[tri[:, 2]]
         fn = np.cross(b - a, c - a)
@@ -58,6 +68,31 @@ def _mesh_arrays(mesh, xf):
     if U is None:
         U = np.zeros((len(pts), 2))
     return pts, N, U, tri
+
+
+_BAKED = {}
+
+
+def _bake_shadow(reader):
+    """UsdUVTexture feeding the opacity (R * scale + bias) -> (name, PNG bytes) of a black image with that alpha."""
+    f = reader.GetInput("file")
+    ap = f.Get() if f else None
+    src = Path(ap.resolvedPath) if ap and ap.resolvedPath else None
+    if not src or not src.exists():
+        return None
+    sc, bi = reader.GetInput("scale"), reader.GetInput("bias")
+    scale = float(sc.Get()[0]) if sc and sc.Get() is not None else 1.0
+    bias = float(bi.Get()[0]) if bi and bi.Get() is not None else 0.0
+    key = (str(src), scale, bias)
+    if key not in _BAKED:
+        from PIL import Image
+        red = np.asarray(Image.open(src).convert("RGBA"), dtype=np.float64)[..., 0] / 255.0
+        out = np.zeros(red.shape + (4,), dtype=np.uint8)
+        out[..., 3] = np.round(np.clip(red * scale + bias, 0.0, 1.0) * 255.0)
+        buf = io.BytesIO()
+        Image.fromarray(out, "RGBA").save(buf, "PNG")
+        _BAKED[key] = (f"shadow_{src.stem}_{len(_BAKED)}.png", buf.getvalue())
+    return _BAKED[key]
 
 
 def _material_spec(prim, copy_tex):
@@ -94,6 +129,13 @@ def _material_spec(prim, copy_tex):
                     copy_tex(p.name, resolved=p)
             elif di.Get() is not None:
                 props["ksDiffuse"] = float(sum(di.Get()) / 3)
+    if cutout and "txDiffuse" not in textures and di and not di.GetConnectedSource() and props["ksDiffuse"] == 0.0:
+        # constant black with opacity from a texture: contact-shadow cards. Written opaque they are solid black shapes.
+        baked = _bake_shadow(UsdShade.Shader(oi.GetConnectedSource()[0].GetPrim()))
+        if baked:
+            tname, data = baked
+            copy_tex(tname, data=data)
+            return name, "ksPerPixelAlpha", props, {"txDiffuse": tname}, 1, False
     if cutout and "txDiffuse" in textures:
         if ot is not None and ot.Get():
             props["ksAlphaRef"] = float(ot.Get())
@@ -327,8 +369,6 @@ def _emit_instances(instancer, cache, roles, doc, keys, visual, physics, report,
                 continue
             if len(T) == 0:
                 continue
-            # _mesh_arrays applied m_inst to the points only; normals rotate with it too
-            N = N @ m_inst[:3, :3]
             for gi, (spec, sel, uvs) in enumerate(_material_groups(mprim, _tri_faces(UsdGeom.Mesh(mprim)), doc, copy_tex, base_dir)):
                 if sel is not None:
                     Pg, Ng, Ug, Tg = _take(P, N, U, T, sel)
@@ -339,10 +379,13 @@ def _emit_instances(instancer, cache, roles, doc, keys, visual, physics, report,
                 if uvs:
                     Ug = Ug * np.array(uvs)
                 Pg, Ng, Ug, Tg = _two_sided(UsdGeom.Mesh(mprim), Pg, Ng, Ug, Tg)
-                key = (spec[0], spec[1]) if spec else None
+                key = (spec[0], spec[1], tuple(sorted(spec[3].items())), spec[4], spec[5]) if spec else None
                 if key not in _MAT_CACHE or _MAT_CACHE[key][0] is not visual:
                     _MAT_CACHE[key] = (visual, visual.material_full(*spec) if spec else visual.material("default", 0.5))
                 mi = _MAT_CACHE[key][1]
+                if len(Pg) > 65535:      # one placement alone would not fit 16-bit kn5 indices
+                    report.add("dropped", str(mprim.GetPath()), f"prototype part of {len(Pg)} vertices exceeds the kn5 limit of 65535; its placements are not written")
+                    continue
                 per = max(1, LIMIT // max(len(Pg), 1))
                 for c0 in range(0, len(who), per):
                     ids = who[c0:c0 + per]
@@ -366,6 +409,11 @@ def usd_to_kn5(doc, base_dir, keys, visual, physics, report, instance_radius=0.0
     """Add every geometry.meshes USD file to the kn5 builders. Returns (n_visual, n_collision, has_collision)."""
     base_dir = Path(base_dir)
     nv = nc = 0
+    tex_source, tex_clash = {}, set()
+    unknown_surface = set()
+    lod_of = {e["lod"]["of"]: float(e["lod"]["switch_distance"]) for e in doc.get("geometry", {}).get("meshes", [])
+              if "lod" in e.get("roles", []) and isinstance(e.get("lod"), dict) and e["lod"].get("of")
+              and e["lod"].get("switch_distance") is not None}
     used = set()
     distf = _line_dist(doc)
     stats = {"placed": 0, "culled": 0}
@@ -379,6 +427,15 @@ def usd_to_kn5(doc, base_dir, keys, visual, physics, report, instance_radius=0.0
         return n
 
     for entry in doc.get("geometry", {}).get("meshes", []):
+        if entry.get("layout_only"):
+            report.add("dropped", entry.get("id", entry["uri"]), "layout_only mesh: not part of the default layout, not written")
+            continue
+        ent_in = ent_out = 0.0
+        if "lod" in entry.get("roles", []) and isinstance(entry.get("lod"), dict) and entry["lod"].get("switch_distance") is not None:
+            ent_in = float(entry["lod"]["switch_distance"])           # a level of detail is drawn from its switch distance
+            report.add("approximated", entry.get("id", entry["uri"]), "STJ lod mapped to kn5 lod_in/lod_out; not checked in game")
+        if entry.get("id") in lod_of:
+            ent_out = lod_of[entry["id"]]                              # and its parent stops being drawn there
         path = (base_dir / entry["uri"]).resolve()
         if path.suffix.lower() not in (".usd", ".usda", ".usdc", ".usdz") or not path.exists():
             report.add("unsupported", entry["uri"], "USD mesh file missing or not USD; skipped")
@@ -387,10 +444,22 @@ def usd_to_kn5(doc, base_dir, keys, visual, physics, report, instance_radius=0.0
         roles = entry.get("roles", ["visual"])
         cache = UsdGeom.XformCache()
 
-        def copy_tex(name, resolved=None, _dir=path.parent):
+        def copy_tex(name, resolved=None, _dir=path.parent, data=None):
+            if data is not None:
+                visual.texture(name, data)
+                return
             for src in ([resolved] if resolved else []) + [_dir.parent / "textures" / name, _dir / name]:
                 if src and Path(src).exists():
-                    visual.texture(Path(src).name, Path(src).read_bytes())
+                    src = Path(src).resolve()
+                    seen = tex_source.setdefault(src.name, src)
+                    if seen != src:
+                        if src.name not in tex_clash:
+                            tex_clash.add(src.name)
+                            report.add("approximated", src.name, f"two different texture files share this name ({seen} and {src}); "
+                                                                 "the kn5 keeps the first, materials using the other show the wrong image")
+                        return
+                    if src.name not in visual.textures:
+                        visual.texture(src.name, src.read_bytes())
                     return
 
         r_eff = _pick_radius(stage, cache, distf, instance_radius, instance_budget)
@@ -424,6 +493,10 @@ def usd_to_kn5(doc, base_dir, keys, visual, physics, report, instance_radius=0.0
             # decals stay exactly where the source game has them (no lift); they are flagged transparent and put on a later
             # layer so AC draws them after the terrain. This is a draw-order hint, not a depth bias: flicker is possible.
             is_decal = "decal" in roles and not collision
+            if not collision and UsdGeom.Imageable(prim).ComputePurpose() == UsdGeom.Tokens.guide:
+                # data carried as geometry (e.g. ground-cover density patches): USD says it is not to be drawn
+                report.add("dropped", str(prim.GetPath()), "USD purpose 'guide': not drawn, so not written to the kn5")
+                continue
             if collision:
                 groups = [(None, None, None)]
             else:
@@ -446,6 +519,8 @@ def usd_to_kn5(doc, base_dir, keys, visual, physics, report, instance_radius=0.0
                     mat, _ = UsdShade.MaterialBindingAPI(prim).ComputeBoundMaterial()
                     m = re.match(r"STJ__surface__(.+)", mat.GetPrim().GetName()) if mat else None
                     sid_ = m.group(1) if m else doc.get("surfaces", {}).get("default")
+                    if sid_ is None or sid_ not in keys:
+                        unknown_surface.add(sid_)
                     key = keys.get(sid_, (sid_ or "ROAD").upper())
                     pn = prim.GetName()
                     base_name = pn if re.match(r"^\d{1,2}[A-Z_\-]", pn) else f"01{key}"
@@ -466,13 +541,16 @@ def usd_to_kn5(doc, base_dir, keys, visual, physics, report, instance_radius=0.0
                     fl = prim.GetCustomDataByKey("x_assetto_corsa") or {}
                     bld.add_mesh(unique(nm), Pg[uniq], Ng[uniq], Ug[uniq], inv.reshape(-1), mi,
                                  layer=int(fl.get("layer", 0)) + (1 if is_decal else 0),
-                                 visible=bool(fl.get("visible", not collision)) if not collision else False,
+                                 visible=bool(fl.get("visible", UsdGeom.Imageable(prim).ComputeVisibility() != UsdGeom.Tokens.invisible)) if not collision else False,
                                  shadows=bool(fl.get("cast_shadows", False)) and not is_decal,
                                  transparent=bool(fl.get("transparent", False)) or is_decal,
-                                 lod_in=float(fl.get("lod_in", 0.0)), lod_out=float(fl.get("lod_out", 0.0)))
+                                 lod_in=float(fl.get("lod_in", ent_in)), lod_out=float(fl.get("lod_out", ent_out)))
     if stats["placed"] or stats["culled"]:
         report.add("approximated", "geometry.meshes instancers",
                    f"AC has no instancing: {stats['placed']} placements baked into meshes, {stats['culled']} left out because they are "
                    f"farther from the reference line than the vertex budget allows (budget {instance_budget / 1e6:g} M instanced vertices, "
                    f"radius limit {instance_radius:g} m; --instance-budget 0 --instance-radius 0 keeps all)")
+    if unknown_surface:
+        report.add("assumed", "/surfaces", f"collision meshes with a surface not in surfaces.library ({sorted(map(str, unknown_surface))}) "
+                                           "were written under a standard AC key taken from the id, or ROAD when there is none")
     return nv, nc, nc > 0

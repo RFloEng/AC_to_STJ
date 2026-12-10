@@ -307,7 +307,7 @@ def export_kn5_meshes(track_dir, layout, doc, assets_dir, report, textures=True,
                             doc.setdefault("surfaces", {}).setdefault("library", lib)
                             keys[key] = sid_
                             builtin.add(key)
-                    mesh = _write_mesh(col_stage, f"/track/collision/{_prim_name(node.name, used_c)}", p, n, uv, tri, flags=_flags(m))
+                    mesh = _write_mesh(col_stage, f"/track/collision/{_prim_name(node.name, used_c)}", p, n, uv, tri, True, flags=_flags(m))   # STJ 7.2: AC collision is solid from both sides
                     UsdShade.MaterialBindingAPI.Apply(mesh.GetPrim()).Bind(_make_surface_material(col_stage, sid_, col_mats, lib.get(sid_, {}).get("name")))
                     stats["collision"] += 1
                 else:

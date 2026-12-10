@@ -27,12 +27,20 @@ class Kn5Builder:
         return self.material_full(name, "ksPerPixel", props)
 
     def material_full(self, name, shader, props, textures=None, alpha_blend=0, alpha_tested=False):
-        for i, (n, _) in enumerate(self.materials):
-            if n == name:
-                return i
-        self.materials.append((name, {"shader": shader, "props": dict(props), "textures": dict(textures or {}),
-                                      "alpha_blend": int(alpha_blend), "alpha_tested": bool(alpha_tested)}))
-        return len(self.materials) - 1
+        spec = {"shader": shader, "props": dict(props), "textures": dict(textures or {}),
+                "alpha_blend": int(alpha_blend), "alpha_tested": bool(alpha_tested)}
+        base, n_try = name, 1
+        while True:
+            for i, (n, old) in enumerate(self.materials):
+                if n == name:
+                    if old == spec:
+                        return i
+                    break
+            else:
+                self.materials.append((name, spec))
+                return len(self.materials) - 1
+            n_try += 1                       # same name, different material: keep both under distinct names
+            name = f"{base}_{n_try}"
 
     def texture(self, name, data):
         self.textures[name] = data
@@ -44,6 +52,12 @@ class Kn5Builder:
     def add_mesh(self, name, verts, normals, uvs, indices, material, layer=0, visible=True, shadows=False,
                  transparent=False, lod_in=0.0, lod_out=0.0):
         """verts/normals (n,3), uvs (n,2), indices (m,) uint16 triangle list, in AC coordinates."""
+        # a baked contact-shadow card must be drawn in the transparent pass
+        transparent = transparent or self.materials[material][1]["textures"].get("txDiffuse", "").startswith("shadow_")
+        if len(verts) > 65535:
+            raise ValueError(f"mesh '{name}' has {len(verts)} vertices; kn5 indices are 16-bit (max 65535)")
+        if len(indices) and int(np.max(indices)) >= len(verts):
+            raise ValueError(f"mesh '{name}': an index points past its {len(verts)} vertices")
         v = np.asarray(verts, dtype="<f4")
         nrm = np.asarray(normals, dtype="<f4")
         uv = np.asarray(uvs, dtype="<f4")
