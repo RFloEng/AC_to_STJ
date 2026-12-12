@@ -358,6 +358,9 @@ def stj_to_ac(doc, out_dir, name=None, with_mesh=True, base_dir=None, instance_r
     ai.extras = ex
     ai.write(lay_dir / "ai" / "fast_lane.ai")
     ai.write(lay_dir / "data" / "ideal_line.ai")
+    report.add("assumed", "data/ideal_line.ai", "written as a copy of the AI line; side distances under 0.5 m raised to 0.5 m")
+    if not ({"width_profile", "width"} & set(doc["reference"]["centerline"])):
+        report.add("assumed", "/reference/centerline/width", "no width in the document: 6 m each side used")
     report.add("approximated", "ai/fast_lane.ai", "speed/radius/side data derived; gas/brake/lateral-g are defaults")
 
     pit_line = next((l for l in lines if l.get("purpose") in ("pit", "pit_entry", "pit_exit")), None)
@@ -454,6 +457,10 @@ def stj_to_ac(doc, out_dir, name=None, with_mesh=True, base_dir=None, instance_r
         used_names.add(fn)
         (lay_dir / "data" / fn).write_text("\n".join(blocks), encoding="utf-8")
         report.add("mapped", fn, f"{len(cs['cameras'])} cameras (all AC keys restored from x_assetto_corsa)")
+        filled = sorted({k for c in cs["cameras"] for k in ("fov", "near", "far", "look_at") if k not in c})
+        if filled or any(not c.get("x_assetto_corsa") for c in cs["cameras"]):
+            report.add("assumed", fn, f"camera settings the document does not give were filled with defaults "
+                                      f"(missing: {', '.join(filled) or 'AC-only keys'}; defaults fov 40, near 1, far 35000)")
 
     # verbatim files that need no STJ semantics ---------------------------------
     for fn in ("groove.ini", "startinglights.ini", "overlays.ini", "ai_hints.ini", "camera_facing.ini"):
@@ -474,7 +481,7 @@ def stj_to_ac(doc, out_dir, name=None, with_mesh=True, base_dir=None, instance_r
     if (env_doc.get("lighting") or {}).get("lights") or env_doc.get("geo_reference") or any(k.startswith("extension/") for k in raw):
         raw_ext = next((v for k, v in raw.items() if k.startswith("extension/") and k.endswith("ext_config.ini")), None)
         (root / "extension").mkdir(exist_ok=True)
-        (root / "extension" / "ext_config.ini").write_text(ext_config_text(doc, raw_ext), encoding="utf-8")
+        (root / "extension" / "ext_config.ini").write_text(ext_config_text(doc, raw_ext, report), encoding="utf-8")
         nl = len((env_doc.get("lighting") or {}).get("lights", []))
         report.add("mapped", "extension/ext_config.ini", f"{nl} lights + geo position for Custom Shaders Patch "
                                                           "(AC without CSP ignores this file)")
@@ -505,6 +512,7 @@ def stj_to_ac(doc, out_dir, name=None, with_mesh=True, base_dir=None, instance_r
     hot = next((resolve_pose(sp["pose"], line) for sp in race.get("spawns", []) if "hot" in sp.get("id", "")), None)
     if hot is None:
         x, y, z, h = line.world(10.0, 0.0)
+        report.add("assumed", "race.spawns", "no hot-lap spawn in the document: placed 10 m along the line")
         hot = (x, y, z, h)
     sf = (timing.get("start_finish") or timing.get("start") or {}).get("s", 0.0)
     gate_s = [sf] + [sct["s_start"] for sct in timing.get("sectors", [])[1:]] \

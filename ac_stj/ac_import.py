@@ -275,7 +275,7 @@ def ac_to_stj(track_dir, layout=None, include_raw=True, meshes=None):
     # ── racing lines ─────────────────────────────────────────────────────────
     ex = fast.extras
     line = {"id": "fast_lane", "purpose": "race", "closed": closed,
-            "points": cl["points"], "vehicle_class": "ac_ai_default"}
+            "points": cl["points"]}
     if ex is not None:
         line["speed"] = [round(float(v), 3) for v in fast.extra("speed")]
         line["width"] = [round(float(a + b), 3) for a, b in zip(sl, sr)]

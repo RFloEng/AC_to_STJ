@@ -77,10 +77,10 @@ Needs `usd-core`.
 
 ## Lighting, cameras, shaders (added 2026-11-14)
 - **Sun**: `lighting.ini` SUN_PITCH/HEADING -> `environment.lighting.sun.direction`. The heading convention (clockwise from AC +z) is an assumption; the raw angles are kept in `x_assetto_corsa` and written back unchanged. Not yet checked against in-game shadows.
-- **CSP lights** (`extension/ext_config.ini` `[LIGHT_n]`) -> `environment.lighting.lights[]` (position, spot cone, range, night schedule). Colour -> colour temperature and brightness -> cd are estimates. Every original key stays per light; geo position -> `environment.geo_reference`. The rest of ext_config.ini is stored verbatim and restored.
+- **CSP lights** (`extension/ext_config.ini` `[LIGHT_n]`) -> `environment.lighting.lights[]` (position, spot cone, range; schedule `night`/`always` from CONDITION, omitted otherwise; no light kind). Colour -> colour temperature and brightness -> cd are estimates. Every original key stays per light; geo position -> `environment.geo_reference`. The rest of ext_config.ini is stored verbatim and restored.
 - **Cameras**: every `cameras*.ini` key is kept (verified 0 diffs over all five files of the test track).
 - **Mesh flags**: visible / cast-shadow / transparent / layer / LOD in-out are stored on each USD prim (`x_assetto_corsa`) and written back to the kn5. `AC_POBJECT_*` meshes are tagged `physics_object`; their behaviour is not described.
-- **Shaders**: the original shader name, props and texture slots are kept per material and restored. `txMaps` G is read as gloss (roughness = 1 - G, assumed). `ksMultilayer*` also gets a MaterialX OpenPBR layer-blend network (txMask RGBA x tiled txDetailR/G/B/A x magicMult); it has not been rendered.
+- **Shaders**: the original shader name, props and texture slots are kept per material and restored. `txMaps` G is read as gloss (roughness = 1 - G, assumed); without `txMaps` no roughness is written, and no default alpha threshold or diffuse colour is added. `ksMultilayer*` also gets a MaterialX OpenPBR layer-blend network (txMask RGBA x tiled txDetailR/G/B/A x magicMult); it has not been rendered.
 
 ## Pacenotes (CSP Rally Copilot)
 `data/*.rc-notes` <-> `race.pacenotes` (first file) and `race.pacenote_sets` (others). Turns, hairpins, straights (length), jumps/overcrests,

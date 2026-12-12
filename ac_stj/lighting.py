@@ -45,7 +45,7 @@ def rgb_to_cct(r, g, b):
     Z = 0.0193 * r + 0.1192 * g + 0.9505 * b
     s = X + Y + Z
     if s <= 0:
-        return 6500.0
+        return None                      # black has no colour temperature
     x, y = X / s, Y / s
     n = (x - 0.3320) / (0.1858 - y) if y != 0.1858 else 0.0
     return float(max(1667.0, min(25000.0, 449 * n ** 3 + 3525 * n ** 2 + 6823.3 * n + 5520.33)))
@@ -61,19 +61,6 @@ def cct_to_rgb(k):
 
 
 CD_PER_BRIGHTNESS = 50.0     # estimate: CSP LIGHT brightness (4th COLOR value) -> candela
-
-
-def _kind(desc):
-    d = (desc or "").lower()
-    if "street" in d or "lamp" in d:
-        return "street"
-    if "flood" in d or "projector" in d:
-        return "floodlight"
-    if "pit" in d:
-        return "pit"
-    if "start" in d:
-        return "start_lights"
-    return "other"
 
 
 # ── import ───────────────────────────────────────────────────────────────────
@@ -128,13 +115,21 @@ def import_lighting(track_dir, layout, data_dir, doc, report, raw):
             spot = fnum(s.get("SPOT"), 0)
             pos = ac_to_stj_xyz(*fvec(s.get("POSITION")))
             cond = (s.get("CONDITION") or "").upper()
-            L = {"id": f"light_{int(m.group(1))}", "kind": _kind(s.get("DESCRIPTION")),
+            L = {"id": f"light_{int(m.group(1))}",
                  "type": "spot" if spot > 0 else "point", "position": [round(v, 3) for v in pos],
-                 "schedule": "night" if "NIGHT" in cond else ("always" if not cond else "event"),
                  "x_assetto_corsa": {k: v for k, v in s.items()}}
+            if "NIGHT" in cond:
+                L["schedule"] = "night"
+            elif not cond:
+                L["schedule"] = "always"            # a CSP light without CONDITION is always on
+            else:
+                report.add("unsupported", f"{p.name} [{sec}] CONDITION={cond}",
+                           "no STJ equivalent: schedule omitted (STJ readers then assume 'night'); raw key kept")
             if len((s.get("COLOR") or "").split(",")) >= 4:
                 L["intensity"] = round(max(col[3], 0.0) * CD_PER_BRIGHTNESS, 3)
-                L["color_temperature"] = round(rgb_to_cct(col[0], col[1], col[2]), 0)
+                cct = rgb_to_cct(col[0], col[1], col[2])
+                if cct is not None:
+                    L["color_temperature"] = round(cct, 0)
             if fnum(s.get("RANGE")) > 0:
                 L["range"] = fnum(s.get("RANGE"))
             if spot > 0:
@@ -150,7 +145,7 @@ def import_lighting(track_dir, layout, data_dir, doc, report, raw):
             lights.sort(key=lambda L: int(L["id"].split("_")[1]))
             lighting.setdefault("lights", []).extend(lights)
             report.add("approximated", "/environment/lighting/lights",
-                       f"{len(lights)} CSP [LIGHT_n] from {p.name}: position, spot cone, range, night schedule mapped; "
+                       f"{len(lights)} CSP [LIGHT_n] from {p.name}: position, spot cone, range, night/always schedule mapped; "
                        f"colour -> colour temperature, brightness x{CD_PER_BRIGHTNESS:g} -> cd (estimates); "
                        "every original key kept per light in x_assetto_corsa")
     if not lighting:
@@ -173,7 +168,7 @@ def lighting_ini(sun, raw_text=None):
     return text
 
 
-def ext_config_text(doc, raw_text=None):
+def ext_config_text(doc, raw_text=None, report=None):
     """CSP ext_config.ini: raw file with its LIGHT_n sections replaced by the STJ lights."""
     env = doc.get("environment", {})
     lights = env.get("lighting", {}).get("lights", [])
@@ -189,6 +184,9 @@ def ext_config_text(doc, raw_text=None):
         px, py, pz = stj_to_ac_xyz(*L["position"])
         sec["POSITION"] = f"{px:.2f}, {py:.2f}, {pz:.2f}"
         if "COLOR" not in sec:
+            if report is not None and ("color_temperature" not in L or "intensity" not in L):
+                report.add("assumed", f"/environment/lighting/lights/{i}",
+                           "light without colour temperature or intensity: 3000 K / 300 cd used")
             r, g, b = cct_to_rgb(L.get("color_temperature", 3000.0))
             sec["COLOR"] = f"{r}, {g}, {b}, {L.get('intensity', 300.0) / CD_PER_BRIGHTNESS:g}"
         if L.get("range") and "RANGE" not in sec:

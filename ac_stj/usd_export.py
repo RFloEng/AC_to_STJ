@@ -141,11 +141,12 @@ def _make_visual_material(stage, mat, used_names, tex_rel):
         if mat["alpha_tested"]:
             sh.CreateInput("opacity", Sdf.ValueTypeNames.Float).ConnectToSource(t.GetOutput("a"))
             ref = pr.get("ksAlphaRef", 0.0)
-            sh.CreateInput("opacityThreshold", Sdf.ValueTypeNames.Float).Set(float(ref) if 0 < ref < 1 else 0.5)
+            if 0 < ref < 1:
+                sh.CreateInput("opacityThreshold", Sdf.ValueTypeNames.Float).Set(float(ref))
         elif mat["alpha_blend"]:
             sh.CreateInput("opacity", Sdf.ValueTypeNames.Float).ConnectToSource(t.GetOutput("a"))
-    else:
-        d = float(pr.get("ksDiffuse", 0.5))
+    elif "ksDiffuse" in pr:
+        d = float(pr["ksDiffuse"])
         sh.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).Set(Gf.Vec3f(d, d, d))
     if tx.get("txNormal"):
         t = tex("normal", tx["txNormal"], "raw", scale=(2, 2, 2, 1), bias=(-1, -1, -1, 0))
@@ -160,8 +161,6 @@ def _make_visual_material(stage, mat, used_names, tex_rel):
         t.CreateOutput("g", Sdf.ValueTypeNames.Float)
         sh.CreateInput("roughness", Sdf.ValueTypeNames.Float).ConnectToSource(t.GetOutput("g"))
         notes.append("txMaps: G read as gloss (roughness = 1 - G); R (specular) and B not mapped - assumption, see shader customData")
-    else:
-        sh.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(float(np.clip(1.0 - min(pr.get("ksSpecularEXP", 1.0), 250.0) / 250.0, 0.15, 1.0)))
     sh.CreateInput("metallic", Sdf.ValueTypeNames.Float).Set(0.0)
     em = float(pr.get("ksEmissive", 0.0))
     if em > 0:
@@ -238,7 +237,6 @@ def _multilayer_mtlx(stage, mat_prim, name, mat):
     surf = UsdShade.Shader.Define(stage, f"{base}/openpbr")
     surf.CreateIdAttr("ND_open_pbr_surface_surfaceshader")
     inp(surf, "base_color", C3, src=scaled.GetOutput("out"))
-    inp(surf, "specular_roughness", F, float(np.clip(1.0 - min(pr.get("ksSpecularEXP", 1.0), 250.0) / 250.0, 0.15, 1.0)))
     surf.CreateOutput("out", Sdf.ValueTypeNames.Token)
     out = mat_prim.CreateOutput("mtlx:surface", Sdf.ValueTypeNames.Token)
     out.ConnectToSource(surf.ConnectableAPI(), "out")
@@ -332,8 +330,10 @@ def export_kn5_meshes(track_dir, layout, doc, assets_dir, report, textures=True,
                     st.GetRootLayer().Save()
             if textures and tex_needed:
                 (assets_dir / "textures").mkdir(exist_ok=True)
-                for t in tex_needed:
-                    if t in data.textures and not (assets_dir / "textures" / t).exists():
+                for t in sorted(tex_needed):
+                    if t not in data.textures:
+                        report.add("unsupported", f"{kn5.name}: {t}", "a material names this texture but the kn5 does not contain it")
+                    elif not (assets_dir / "textures" / t).exists():
                         (assets_dir / "textures" / t).write_bytes(data.texture_bytes(t))
         if col_path.exists():
             cstage = Usd.Stage.Open(str(col_path))

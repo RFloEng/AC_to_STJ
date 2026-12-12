@@ -409,7 +409,7 @@ def usd_to_kn5(doc, base_dir, keys, visual, physics, report, instance_radius=0.0
     """Add every geometry.meshes USD file to the kn5 builders. Returns (n_visual, n_collision, has_collision)."""
     base_dir = Path(base_dir)
     nv = nc = 0
-    tex_source, tex_clash = {}, set()
+    tex_source, tex_clash, tex_missing = {}, set(), set()
     unknown_surface = set()
     lod_of = {e["lod"]["of"]: float(e["lod"]["switch_distance"]) for e in doc.get("geometry", {}).get("meshes", [])
               if "lod" in e.get("roles", []) and isinstance(e.get("lod"), dict) and e["lod"].get("of")
@@ -461,6 +461,9 @@ def usd_to_kn5(doc, base_dir, keys, visual, physics, report, instance_radius=0.0
                     if src.name not in visual.textures:
                         visual.texture(src.name, src.read_bytes())
                     return
+            if name not in tex_missing:
+                tex_missing.add(name)
+                report.add("unsupported", name, "texture file not found; materials that name it have no image in the kn5")
 
         r_eff = _pick_radius(stage, cache, distf, instance_radius, instance_budget)
         proto_roots = set()
